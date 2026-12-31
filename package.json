@@ -1,6 +1,6 @@
 {
   "name": "quicken-mac-mcp",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "mcpName": "io.github.dweekly/quicken-mac-mcp",
   "description": "MCP server providing read-only access to Quicken For Mac financial data via Claude",
   "type": "module",
@@ -12,7 +12,7 @@
   },
   "homepage": "https://github.com/dweekly/quicken-mac-mcp#readme",
   "engines": {
-    "node": ">=22"
+    "node": "^22.14.0 || >=23.6.0"
   },
   "keywords": [
     "quicken",
@@ -35,7 +35,7 @@
   "scripts": {
     "build": "tsc",
     "pretest": "node scripts/report-live-test-status.mjs",
-    "version": "node scripts/sync-versions.mjs && git add manifest.json server.json plugin/.claude-plugin/plugin.json",
+    "version": "node scripts/sync-versions.mjs && git add manifest.json server.json plugin/.claude-plugin/plugin.json man/qmac.1 man/quicken-mac-mcp.1",
     "sync:versions": "node scripts/sync-versions.mjs",
     "prepublishOnly": "npm run build",
     "start": "node dist/index.js",
@@ -46,27 +46,34 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "check:docs": "vitest run src/__tests__/docs.test.ts",
+    "schema:check": "python3 scripts/refresh_schema_doc.py --check",
+    "schema:refresh": "python3 scripts/refresh_schema_doc.py",
     "pack:mcpb": "./scripts/pack-mcpb.sh"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",
-    "better-sqlite3": "^12.11.1"
+    "better-sqlite3": "^13.0.3",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@anthropic-ai/mcpb": "^2.1.2",
     "@emnapi/core": "^1.11.3",
     "@emnapi/runtime": "^1.11.3",
     "@eslint/js": "^10.0.1",
-    "@types/better-sqlite3": "^7.6.13",
+    "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^22.20.1",
     "eslint": "^10.8.1",
     "prettier": "^3.9.6",
     "tsx": "^4.23.12",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.67.0",
-    "vitest": "^4.1.10"
+    "vitest": "^5.1.0"
   },
   "overrides": {
-    "tmp": "^0.2.7"
+    "minimatch": "^11.0.5",
+    "tmp": "^0.2.7",
+    "@anthropic-ai/mcpb": {
+      "zod": "^4.6.7"
+    }
   }
 }

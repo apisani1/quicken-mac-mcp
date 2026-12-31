@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "quicken-mac-mcp",
   "display_name": "Quicken For Mac",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Read-only access to your Quicken For Mac financial data — Claude Skill plus MCP server",
   "author": {
     "name": "David Weekly",
@@ -20,7 +20,9 @@
     "entry_point": "dist/index.js",
     "mcp_config": {
       "command": "node",
-      "args": ["${__dirname}/dist/index.js"],
+      "args": [
+        "${__dirname}/dist/index.js"
+      ],
       "env": {
         "QUICKEN_DB_PATH": "${user_config.database_path}"
       }
@@ -30,7 +32,7 @@
     "database_path": {
       "type": "string",
       "title": "Database Path",
-      "description": "Path to your .quicken/data file. Leave empty to auto-detect from ~/Documents.",
+      "description": "Path to your .quicken/data file. Leave empty to auto-detect from ~/Documents, ~/Library/Application Support/Quicken*/Documents, or the App Store container (exactly one bundle must exist).",
       "required": false,
       "default": ""
     }
@@ -62,7 +64,7 @@
     },
     {
       "name": "list_portfolio",
-      "description": "List current investment holdings across all brokerage/retirement accounts. Shows shares, cost basis, and enriches with stored Quicken quotes to compute market value and gain/loss."
+      "description": "List current investment holdings across all brokerage/retirement accounts. Shows shares, cost basis, and enriches with stored Quicken quotes to compute market value and gain/loss. Positions with a negative share count are included: a short position, or shares removed with no recorded purchase. Includes the security's currency when the Quicken file records one."
     },
     {
       "name": "raw_query",
@@ -70,9 +72,11 @@
     }
   ],
   "compatibility": {
-    "platforms": ["darwin"],
+    "platforms": [
+      "darwin"
+    ],
     "runtimes": {
-      "node": ">=22.0.0"
+      "node": "^22.14.0 || >=23.6.0"
     }
   }
 }

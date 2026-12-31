@@ -1,6 +1,6 @@
 # Quicken For Mac Database Schema Reference
 
-> Captured from Quicken 8.5 for Mac, March 2026.
+> Captured from Quicken 9.3.1 for Mac (Core Data model `ModelBundle 88`), November 2026.
 > 
 > **No personal financial data is included.** This document contains only structural schema information: table definitions, column names, indexes, entity types, and relationships.
 
@@ -14,16 +14,18 @@ Quicken for Mac stores its data in a [Core Data](https://developer.apple.com/doc
 - **Z-prefix** -- all table and column names are prefixed with `Z`
 - **TIMESTAMP columns** -- Core Data epoch: seconds since **2001-01-01 00:00:00 UTC**. Add `978307200` to convert to Unix epoch.
 - **Z_ENT values are per-database** -- always look up entity type numbers from `Z_PRIMARYKEY` at runtime; they may differ across Quicken data files.
-- **Encryption** -- Quicken encrypts the `data` file when the app is closed. The database is only readable while Quicken is running.
+- **Encryption** -- depending on the install, Quicken may replace the `data` file with an encrypted stub when the app is closed, so the database is only readable while Quicken is running. Not every install does this: a Quicken Beta 9.3 file under `~/Library/Application Support/Quicken Beta/Documents/` stayed a readable SQLite database with Quicken quit (observed October 2026). Test for the `ZACCOUNT` table rather than assuming.
 
 ### Writing back to the database (forks / one-off scripts)
 
-This MCP server opens the database read-only and never writes. If you fork the schema knowledge here for an enrichment workflow that *does* write (e.g., the [Quicken ↔ Amazon order matcher gist](https://gist.github.com/Als-Pal/3fc9c18949c826c207559939e8d9b90a) that inspired the `split_note` column), Core Data has two non-obvious requirements:
+This MCP server opens the database read-only and never writes. If you fork the schema knowledge here for an enrichment workflow that *does* write (e.g., the [Quicken ↔ Amazon order matcher gist](https://gist.github.com/Als-Pal/3fc9c18949c826c207559939e8d9b90a) that inspired the `split_note` column), Core Data has three non-obvious requirements:
 
 1. **Increment `Z_OPT` on every UPDATE.** It is the optimistic-locking counter Core Data uses to detect concurrent edits. Updates that don't bump `Z_OPT` may be silently rolled back or cause Quicken to corrupt the row on next sync. Always write `SET ZNOTE = ?, Z_OPT = Z_OPT + 1`.
-2. **Quicken must be closed before writing.** The same encryption that requires Quicken to be open for *reads* means concurrent writes from your script while Quicken is running will fight Core Data's in-memory state. Quit Quicken, run your update, then reopen — Quicken will pick up the changed rows.
+2. **Quicken must be closed before writing.** Concurrent writes from your script while Quicken is running will fight Core Data's in-memory state (on installs that encrypt the closed file, you will also need to work from a decrypted copy). Quit Quicken, run your update, then reopen — Quicken will pick up the changed rows.
 
-Always make a file-level backup of the `.quicken/data` file before writing.
+3. **If Mobile & Web sync is on, also set the modification timestamps.** Quicken reconciles each row against its cloud copy and the newer side wins, so a row changed with only `Z_OPT + 1` can be reverted by the next sync. Set `ZMODIFICATIONTIMESTAMP` to now (Core Data epoch: Unix seconds minus `978307200`) in the same `UPDATE`, and `ZUSERMODIFIEDTIMESTAMP` too on tables that have it (`ZTRANSACTION` does; `ZCASHFLOWTRANSACTIONENTRY`, where split memos live, does not, so naming it there fails with `no such column`); that made the desktop row the newer one and the change survived the next reopen (longer-term survival across syncs was not followed).
+
+Always make a file-level backup of the `.quicken/data` file before writing, and put it **outside** the `.quicken` bundle. A copy left inside the bundle is swept into Quicken's own backups and inflates every one of them.
 
 ---
 
@@ -36,6 +38,7 @@ There are **84 entity types** in total. Grouped by functional area:
 ### Core Financial
 
 - `Account`
+- `AccountGroup` -- user-defined account groupings (`ZACCOUNT.ZACCOUNTGROUP`)
 - `Transaction` -- abstract base; not directly instantiated
 - `CashFlowTransaction` -- checking, credit card, savings transactions (Z_ENT varies)
 - `SmartCashFlowTransaction` -- scheduled/recurring transactions
@@ -136,7 +139,6 @@ There are **84 entity types** in total. Grouped by functional area:
 - `QObject`
 - `SyncError`
 - `CloudSyncData`
-- `TaxLineItem`
 
 ---
 
@@ -287,7 +289,40 @@ CREATE TABLE ZACCOUNT (
     ZBALANCECHARTFILTERS BLOB,
     ZSHOWCREDITLIMITLINEINCHART INTEGER,
     ZCREDITLIMITLINECOLORSTRING VARCHAR,
-    ZREALESTATELASTUSEDUPDATEMETHOD VARCHAR
+    ZREALESTATELASTUSEDUPDATEMETHOD VARCHAR,
+    ZCOSTBASISALGORITHMCOMMODITY INTEGER,
+    ZCOSTBASISALGORITHMCRYPTO INTEGER,
+    ZCOLORSTRING VARCHAR,
+    ZCOSTBASISALGORITHMETF INTEGER,
+    ZDISPLAYVALUELINESHAVECOMPLETEDINITIALSETUP INTEGER,
+    ZMMFPOSITIONSYMBOLS BLOB,
+    ZCLOUDCHANNEL VARCHAR,
+    ZACCOUNTGROUP INTEGER,
+    ZCLOUDINSTITUTIONID VARCHAR,
+    ZCLOUDCPINSTITUTIONID VARCHAR,
+    ZSUPPORTSDETAILEDINVESTING INTEGER,
+    ZREGISTERCOLORSTRING VARCHAR
+)
+```
+
+#### ZACCOUNTGROUP
+
+```sql
+CREATE TABLE ZACCOUNTGROUP (
+    Z_PK INTEGER PRIMARY KEY,
+    Z_ENT INTEGER,
+    Z_OPT INTEGER,
+    ZDELETIONCOUNT INTEGER,
+    ZQUICKENID INTEGER,
+    ZSEPARATE INTEGER,
+    ZSMARTREGISTER INTEGER,
+    ZCREATIONTIMESTAMP TIMESTAMP,
+    ZMODIFICATIONTIMESTAMP TIMESTAMP,
+    ZCOLORSTRING VARCHAR,
+    ZDATASOURCE VARCHAR,
+    ZGUID VARCHAR,
+    ZNAME VARCHAR,
+    ZSYNCID VARCHAR
 )
 ```
 
@@ -390,7 +425,8 @@ CREATE TABLE ZTRANSACTION (
     ZPREMATCHPROPERTIES BLOB,
     ZCHECKPROPERTIES BLOB,
     ZAUTOADJUSTAVERAGENUMPAYMENTS INTEGER,
-    ZAUTOADJUSTAMOUNTTYPE VARCHAR
+    ZAUTOADJUSTAMOUNTTYPE VARCHAR,
+    ZAUTOUPDATEEBILLDATE INTEGER
 )
 ```
 
@@ -751,7 +787,9 @@ CREATE TABLE ZSECURITY (
     ZNAME VARCHAR,
     ZOPTIONTYPE VARCHAR,
     ZSYNCID VARCHAR,
-    ZTICKER VARCHAR
+    ZTICKER VARCHAR,
+    ZASSETCLASSPERCENTAGEMIDCAPSTOCK DECIMAL,
+    ZCURRENCY VARCHAR
 )
 ```
 
@@ -910,7 +948,8 @@ CREATE TABLE ZFIPOSITION (
     ZSECURITYTYPEDESCRIPTION VARCHAR,
     ZSYNCID VARCHAR,
     ZUNIQUEID VARCHAR,
-    ZUNIQUEIDTYPE VARCHAR
+    ZUNIQUEIDTYPE VARCHAR,
+    ZASSETCLASSPERCENTAGEMIDCAPSTOCK DECIMAL
 )
 ```
 
@@ -1102,7 +1141,9 @@ CREATE TABLE ZCLOUDFILOGIN (
     ZCPCHANNEL VARCHAR,
     ZCPLOGINID VARCHAR,
     ZLASTREFRESHSUCCESSTIMESTAMP TIMESTAMP,
-    ZLASTREFRESHATTEMPTTIMESTAMP TIMESTAMP
+    ZLASTREFRESHATTEMPTTIMESTAMP TIMESTAMP,
+    ZCPINSTITUTIONID VARCHAR,
+    ZINSTITUTIONID VARCHAR
 )
 ```
 
@@ -1545,7 +1586,8 @@ CREATE TABLE ZIFSBILLPAYBILLERACCOUNT (
     ZNICKNAME VARCHAR,
     ZSYNCID VARCHAR,
     ZACCOUNTNUMBERSUFFIX VARCHAR,
-    ZBILLERNAME VARCHAR
+    ZBILLERNAME VARCHAR,
+    ZSTATUS VARCHAR
 )
 ```
 
@@ -1682,18 +1724,17 @@ CREATE TABLE ZBUDGETLINEITEM (
     Z_ENT INTEGER,
     Z_OPT INTEGER,
     ZDELETIONCOUNT INTEGER,
+    ZISTRANSFEROUT INTEGER,
     ZQUICKENID INTEGER,
-    ZROLLOVER INTEGER,
+    ZTYPE INTEGER,
+    ZACCOUNT INTEGER,
     ZBUDGET INTEGER,
     ZCATEGORYTAG INTEGER,
     ZCREATIONTIMESTAMP TIMESTAMP,
     ZMODIFICATIONTIMESTAMP TIMESTAMP,
     ZDATASOURCE VARCHAR,
     ZGUID VARCHAR,
-    ZSYNCID VARCHAR,
-    ZACCOUNT INTEGER,
-    ZISTRANSFEROUT INTEGER,
-    ZTYPE INTEGER
+    ZSYNCID VARCHAR
 )
 ```
 
@@ -1707,14 +1748,15 @@ CREATE TABLE ZBUDGETTARGET (
     ZDELETIONCOUNT INTEGER,
     ZEFFECTIVEDATENUM INTEGER,
     ZQUICKENID INTEGER,
+    ZROLLOVERMODE INTEGER,
     ZLINEITEM INTEGER,
     ZCREATIONTIMESTAMP TIMESTAMP,
     ZMODIFICATIONTIMESTAMP TIMESTAMP,
     ZAMOUNT DECIMAL,
-    ZROLLOVERRESETAMT DECIMAL,
     ZDATASOURCE VARCHAR,
     ZGUID VARCHAR,
-    ZSYNCID VARCHAR
+    ZSYNCID VARCHAR,
+    ZROLLOVEROVERRIDE DECIMAL
 )
 ```
 
@@ -1794,7 +1836,8 @@ CREATE TABLE ZSMARTREGISTER (
     ZFILTERSJSON VARCHAR,
     ZSPENDINGFILTERS BLOB,
     ZINCOMEFILTERS BLOB,
-    ZBALANCECHARTFILTERS BLOB
+    ZBALANCECHARTFILTERS BLOB,
+    ZACCOUNTGROUP INTEGER
 )
 ```
 
@@ -1834,7 +1877,8 @@ CREATE TABLE ZBUSINESS (
     ZTYPESTRING VARCHAR,
     ZWEBSITE VARCHAR,
     ZUSERMODIFIEDTIMESTAMP TIMESTAMP,
-    ZDEFAULTPAYMENTTERMS INTEGER
+    ZDEFAULTPAYMENTTERMS INTEGER,
+    ZACCOUNTINGBASISSTRING VARCHAR
 )
 ```
 
@@ -1931,7 +1975,21 @@ CREATE TABLE ZINVOICE (
     ZFROZEN_BUSINESS_WEBSITE VARCHAR,
     ZEMAILSUBJECT VARCHAR,
     ZEMAILMESSAGE VARCHAR,
-    ZPAYMENTTERMS INTEGER
+    ZPAYMENTTERMS INTEGER,
+    ZPAYMENTMETHOD_CARD INTEGER,
+    ZPAYMENTMETHOD_ACH INTEGER,
+    ZRECURRENCEJSON VARCHAR,
+    ZTYPESTRING VARCHAR,
+    ZISSENT INTEGER,
+    ZAUTOSENDDAYS INTEGER,
+    ZISPAUSED INTEGER,
+    ZRECURRENCESERIESNAME VARCHAR,
+    ZAUTOSEND INTEGER,
+    ZISCOMPLETED INTEGER,
+    ZAUTOACCEPTDAYS INTEGER,
+    ZAUTOSENDSTARTDATE TIMESTAMP,
+    ZREMINDERDAYS INTEGER,
+    ZSOURCERECURRINGINVOICEGUID VARCHAR
 )
 ```
 
@@ -2174,14 +2232,13 @@ CREATE TABLE ZSALESTAXRATE (
     ZSALESTAXAGENCY INTEGER,
     ZCREATIONTIMESTAMP TIMESTAMP,
     ZMODIFICATIONTIMESTAMP TIMESTAMP,
+    ZUSERMODIFIEDTIMESTAMP TIMESTAMP,
     ZRATE DECIMAL,
     ZDATASOURCE VARCHAR,
     ZGUID VARCHAR,
     ZNAME VARCHAR,
     ZSYNCID VARCHAR,
-    ZTAXAGENCYNAME VARCHAR,
-    ZUSERDESCRIPTION VARCHAR,
-    ZUSERMODIFIEDTIMESTAMP TIMESTAMP
+    ZUSERDESCRIPTION VARCHAR
 )
 ```
 
@@ -2507,39 +2564,27 @@ CREATE TABLE ZCLOUDSYNCDATA (
     ZRESOURCETYPE VARCHAR
 )
 ```
-#### ZTAXLINEITEM
-
-```sql
-CREATE TABLE ZTAXLINEITEM (
-    Z_PK INTEGER PRIMARY KEY,
-    Z_ENT INTEGER,
-    Z_OPT INTEGER,
-    ZFORM VARCHAR,
-    ZLINENUMBER VARCHAR,
-    ZUSERDESCRIPTION VARCHAR
-)
-```
 
 
 ### Join Tables (Many-to-Many)
 
-#### Z_15USERTAGS
+#### Z_16USERTAGS
 
 ```sql
-CREATE TABLE "Z_15USERTAGS" (
-    Z_15CASHFLOWTRANSACTIONENTRIES INTEGER,
-    Z_76USERTAGS INTEGER,
-    PRIMARY KEY (Z_15CASHFLOWTRANSACTIONENTRIES, Z_76USERTAGS)
+CREATE TABLE "Z_16USERTAGS" (
+    Z_16CASHFLOWTRANSACTIONENTRIES INTEGER,
+    Z_77USERTAGS INTEGER,
+    PRIMARY KEY (Z_16CASHFLOWTRANSACTIONENTRIES, Z_77USERTAGS)
 )
 ```
 
-#### Z_55USERTAGS
+#### Z_56USERTAGS
 
 ```sql
-CREATE TABLE "Z_55USERTAGS" (
-    Z_55QUICKFILLRULESPLITENTRIES INTEGER,
-    Z_76USERTAGS1 INTEGER,
-    PRIMARY KEY (Z_55QUICKFILLRULESPLITENTRIES, Z_76USERTAGS1)
+CREATE TABLE "Z_56USERTAGS" (
+    Z_56QUICKFILLRULESPLITENTRIES INTEGER,
+    Z_77USERTAGS1 INTEGER,
+    PRIMARY KEY (Z_56QUICKFILLRULESPLITENTRIES, Z_77USERTAGS1)
 )
 ```
 
@@ -2548,8 +2593,8 @@ CREATE TABLE "Z_55USERTAGS" (
 ```sql
 CREATE TABLE Z_1BUDGETS (
     Z_1ACCOUNTS INTEGER,
-    Z_9BUDGETS INTEGER,
-    PRIMARY KEY (Z_1ACCOUNTS, Z_9BUDGETS)
+    Z_10BUDGETS INTEGER,
+    PRIMARY KEY (Z_1ACCOUNTS, Z_10BUDGETS)
 )
 ```
 
@@ -2558,8 +2603,8 @@ CREATE TABLE Z_1BUDGETS (
 ```sql
 CREATE TABLE Z_1DOWNLOADSESSIONS (
     Z_1ACCOUNTS1 INTEGER,
-    Z_30DOWNLOADSESSIONS INTEGER,
-    PRIMARY KEY (Z_1ACCOUNTS1, Z_30DOWNLOADSESSIONS)
+    Z_31DOWNLOADSESSIONS INTEGER,
+    PRIMARY KEY (Z_1ACCOUNTS1, Z_31DOWNLOADSESSIONS)
 )
 ```
 
@@ -2600,37 +2645,37 @@ CREATE TABLE Z_MODELCACHE (
 
 Core Data uses numbered join tables for many-to-many relationships. The numbers in table and column names correspond to `Z_ENT` values and **vary per database**.
 
-### Z_15USERTAGS
+### Z_16USERTAGS
 
 Links `CashFlowTransactionEntry` rows to `UserTag` rows (user-defined tags on transaction splits).
 
 ```sql
-CREATE TABLE "Z_15USERTAGS" (
-    Z_15CASHFLOWTRANSACTIONENTRIES INTEGER,
-    Z_76USERTAGS INTEGER,
-    PRIMARY KEY (Z_15CASHFLOWTRANSACTIONENTRIES, Z_76USERTAGS)
+CREATE TABLE "Z_16USERTAGS" (
+    Z_16CASHFLOWTRANSACTIONENTRIES INTEGER,
+    Z_77USERTAGS INTEGER,
+    PRIMARY KEY (Z_16CASHFLOWTRANSACTIONENTRIES, Z_77USERTAGS)
 )
 ```
 
 Column name mapping (for this particular database snapshot):
-- `Z_15CASHFLOWTRANSACTIONENTRIES` -- FK to `ZCASHFLOWTRANSACTIONENTRY.Z_PK`
-- `Z_76USERTAGS` -- FK to `ZTAG.Z_PK` where `Z_ENT` = UserTag
+- `Z_16CASHFLOWTRANSACTIONENTRIES` -- FK to `ZCASHFLOWTRANSACTIONENTRY.Z_PK`
+- `Z_77USERTAGS` -- FK to `ZTAG.Z_PK` where `Z_ENT` = UserTag
 
-### Z_55USERTAGS
+### Z_56USERTAGS
 
 Links `QuickFillRuleSplitEntry` rows to `UserTag` rows (tags on auto-fill rules).
 
 ```sql
-CREATE TABLE "Z_55USERTAGS" (
-    Z_55QUICKFILLRULESPLITENTRIES INTEGER,
-    Z_76USERTAGS1 INTEGER,
-    PRIMARY KEY (Z_55QUICKFILLRULESPLITENTRIES, Z_76USERTAGS1)
+CREATE TABLE "Z_56USERTAGS" (
+    Z_56QUICKFILLRULESPLITENTRIES INTEGER,
+    Z_77USERTAGS1 INTEGER,
+    PRIMARY KEY (Z_56QUICKFILLRULESPLITENTRIES, Z_77USERTAGS1)
 )
 ```
 
 Column name mapping:
-- `Z_55QUICKFILLRULESPLITENTRIES` -- FK to `ZQUICKFILLRULESPLITENTRY.Z_PK`
-- `Z_76USERTAGS1` -- FK to `ZTAG.Z_PK` where `Z_ENT` = UserTag
+- `Z_56QUICKFILLRULESPLITENTRIES` -- FK to `ZQUICKFILLRULESPLITENTRY.Z_PK`
+- `Z_77USERTAGS1` -- FK to `ZTAG.Z_PK` where `Z_ENT` = UserTag
 
 ### Z_1BUDGETS
 
@@ -2639,14 +2684,14 @@ Links `Account` rows to `Budget` rows (which accounts are included in which budg
 ```sql
 CREATE TABLE Z_1BUDGETS (
     Z_1ACCOUNTS INTEGER,
-    Z_9BUDGETS INTEGER,
-    PRIMARY KEY (Z_1ACCOUNTS, Z_9BUDGETS)
+    Z_10BUDGETS INTEGER,
+    PRIMARY KEY (Z_1ACCOUNTS, Z_10BUDGETS)
 )
 ```
 
 Column name mapping:
 - `Z_1ACCOUNTS` -- FK to `ZACCOUNT.Z_PK`
-- `Z_9BUDGETS` -- FK to `ZBUDGET.Z_PK`
+- `Z_10BUDGETS` -- FK to `ZBUDGET.Z_PK`
 
 ### Z_1DOWNLOADSESSIONS
 
@@ -2655,24 +2700,27 @@ Links `Account` rows to `DownloadSession` rows (which accounts participated in a
 ```sql
 CREATE TABLE Z_1DOWNLOADSESSIONS (
     Z_1ACCOUNTS1 INTEGER,
-    Z_30DOWNLOADSESSIONS INTEGER,
-    PRIMARY KEY (Z_1ACCOUNTS1, Z_30DOWNLOADSESSIONS)
+    Z_31DOWNLOADSESSIONS INTEGER,
+    PRIMARY KEY (Z_1ACCOUNTS1, Z_31DOWNLOADSESSIONS)
 )
 ```
 
 Column name mapping:
 - `Z_1ACCOUNTS1` -- FK to `ZACCOUNT.Z_PK`
-- `Z_30DOWNLOADSESSIONS` -- FK to `ZDOWNLOADSESSION.Z_PK`
+- `Z_31DOWNLOADSESSIONS` -- FK to `ZDOWNLOADSESSION.Z_PK`
 
 ---
 
 ## Indexes
 
-All 251 indexes, grouped by table. Core Data creates both FK-based relationship indexes (`ZTABLE_ZCOLUMN_INDEX`) and semantic indexes (`Z_EntityName_propertyName`).
+All 258 indexes, grouped by table. Core Data creates both FK-based relationship indexes (`ZTABLE_ZCOLUMN_INDEX`) and semantic indexes (`Z_EntityName_propertyName`).
 
+
+<!-- indexes:start (generated by scripts/refresh_schema_doc.py) -->
 
 **ZACCOUNT**
 
+- `ZACCOUNT_ZACCOUNTGROUP_INDEX` on `ZACCOUNTGROUP`
 - `ZACCOUNT_ZBILLPAYFUNDINGACCOUNT_INDEX` on `ZBILLPAYFUNDINGACCOUNT`
 - `ZACCOUNT_ZBILLPAYPROVIDERINSTITUTION_INDEX` on `ZBILLPAYPROVIDERINSTITUTION`
 - `ZACCOUNT_ZBPSACCOUNT_INDEX` on `ZBPSACCOUNT`
@@ -2682,6 +2730,10 @@ All 251 indexes, grouped by table. Core Data creates both FK-based relationship 
 - `ZACCOUNT_ZLOANINTERESTCATEGORY_INDEX` on `ZLOANINTERESTCATEGORY`
 - `ZACCOUNT_ZLOANSMARTTRANSACTION_INDEX` on `ZLOANSMARTTRANSACTION`
 - `ZACCOUNT_ZPRIMARYUSEBUSINESS_INDEX` on `ZPRIMARYUSEBUSINESS`
+
+**ZACCOUNTGROUP**
+
+- `ZACCOUNTGROUP_ZSMARTREGISTER_INDEX` on `ZSMARTREGISTER`
 
 **ZACCOUNTINGRECORD**
 
@@ -3012,6 +3064,10 @@ All 251 indexes, grouped by table. Core Data creates both FK-based relationship 
 - `Z_SecuritySplit_security_splitDate` on `(ZSECURITY, ZSPLITDATE)`
 - `Z_SecuritySplit_splitDate` on `ZSPLITDATE`
 
+**ZSMARTREGISTER**
+
+- `ZSMARTREGISTER_ZACCOUNTGROUP_INDEX` on `ZACCOUNTGROUP`
+
 **ZTAG**
 
 - `ZTAG_ZPARENTCATEGORY_INDEX` on `ZPARENTCATEGORY`
@@ -3058,7 +3114,9 @@ All 251 indexes, grouped by table. Core Data creates both FK-based relationship 
 
 - `ZUSERPAYEEADDRESS_ZUSERPAYEE_INDEX` on `ZUSERPAYEE`
 
-The join tables (`Z_15USERTAGS`, `Z_55USERTAGS`, `Z_1BUDGETS`, `Z_1DOWNLOADSESSIONS`) each have multiple indexes with historically-numbered names reflecting Core Data model version migrations. All resolve to the same two-column composite on the current physical table.
+<!-- indexes:end -->
+
+The join tables (`Z_16USERTAGS`, `Z_56USERTAGS`, `Z_1BUDGETS`, `Z_1DOWNLOADSESSIONS`) each have multiple indexes with historically-numbered names reflecting Core Data model version migrations. All resolve to the same two-column composite on the current physical table.
 
 ---
 
@@ -3183,6 +3241,168 @@ JOIN ZRECONCILEDTRANSACTION rt ON rt.ZRECONCILERECORD = rr.Z_PK;
 
 ---
 
+## Field Semantics and Traps
+
+Everything in this section was learned by querying one real-world Quicken For Mac file (not the file the DDL above was captured from: Quicken 9.x, roughly 90,000 transactions, with investment accounts) and cross-checking against the Quicken UI and institution statements. Every mechanism described below is "observed on that file", not a specification: Quicken's model differs between versions, and the skill references in `plugin/skills/quicken/references/` are right to ask you to validate each of them on your own file before relying on it.
+
+### Soft deletes: `ZDELETIONCOUNT`
+
+Every entity table carries `ZDELETIONCOUNT`. On the observed file `0` always meant live and `> 0` always marked a row Quicken had deleted and kept as a tombstone (validate that on yours, as the skill references ask). Two things make the tombstones easy to miss and mostly harmless:
+
+- Quicken **nulls the tombstone's relationships**. Deleted transactions had `ZACCOUNT` NULL, deleted lots had `ZPOSITION` NULL, deleted splits had `ZPARENT` NULL. Any query that inner-joins through those columns (the tools in this repository do) excludes them without a filter.
+- With Mobile & Web sync on, the next successful sync **hard-deleted** the tombstones (dozens at a time). How long they persist without sync was not observed.
+
+Filter `COALESCE(ZDELETIONCOUNT, 0) = 0` on single-table reads (payees, categories, accounts, securities) and on anything that sums a table without joining it, and do not rely on the nulled relationships as a guarantee in other Quicken versions.
+
+### `ZTRANSACTION.ZTYPE` codes
+
+`ZTYPE` tells you what kind of row an investment transaction is. The codes were resolved by matching each row's signature (units in or out, cash in or out, measured over every row of that type) to the Quicken register and, for the ambiguous ones, to the category on the row's `ZCASHFLOWTRANSACTIONENTRY`. Investment rows are `Z_ENT = InvestmentTransaction`; banking rows are type 1.
+
+| `ZTYPE` | Meaning | Signature |
+|---:|---|---|
+| 1 | Banking (cash-flow) transaction | no `ZPOSITION`; `ZUNITS` NULL |
+| 2 | Add Shares | units in, `ZAMOUNT` 0, cost in `ZCOSTBASIS` |
+| 3 | Buy | units in, cash out |
+| 4 | Buy Bonds | units in, cash out |
+| 5 | Buy to Cover | units in, cash out (closes a short) |
+| 6 | Margin interest expense (seen only on the second file) | no `ZPOSITION`; `ZUNITS` 0, cash out |
+| 7 | Investment expense (advisor fees, etc.) | `ZUNITS` 0, cash out |
+| 8 | Long-term capital gain distribution | `ZUNITS` 0, cash in |
+| 9 | Short-term capital gain distribution | `ZUNITS` 0, cash in |
+| 10 | Dividend / income | `ZUNITS` 0, cash in |
+| 11 | Interest income | `ZUNITS` 0, cash in |
+| 12 | Mixed; not determinable from signature | — |
+| 13 | Reinvest long-term capital gain | units in, `ZAMOUNT` 0 on the second file; every row inert (`ZUNITS` 0 and `ZAMOUNT` 0) on the first |
+| 14 | Reinvest short-term capital gain (seen only on the second file) | units in, `ZAMOUNT` 0 |
+| 15 | Reinvest dividend | units in, `ZAMOUNT` 0 |
+| 16 | Reinvest interest | units in, `ZAMOUNT` 0 |
+| 17 | Remove Shares, including automatic Placeholders that remove shares | units out, `ZAMOUNT` 0 |
+| 18 | Return of capital | `ZUNITS` 0, cash in |
+| 19 | Sell | units out, cash in |
+| 20 | Sell (bonds) | units out, cash in |
+| 21 | Short Sell | units out, cash in |
+| 23 | Stock Split | `ZUNITS` 0, `ZAMOUNT` 0; dated on the split |
+
+The mapping is not exhaustive (22 occurred in neither file, so its meaning is unknown). Never write a `CASE` over it without an `ELSE`.
+
+The rows marked "second file" come from checking this table against another real-world file (Quicken 9.3.1, roughly 70,000 transactions): there, every type 6 row carried the built-in category "Margin Interest Expense", every type 13 row "Reinvest Long-term Capital Gain" and every type 14 row "Reinvest Short-term Capital Gain". The other codes had the same signatures on both files. A Placeholder that adds shares is stored as type 2 (Add Shares), not type 17: on the second file about a quarter of the rows noted `Placeholder` were type 2.
+
+### `ZFITRANSACTION` is a download archive, not a register
+
+`ZFITRANSACTION` holds what the institution sent. It is **not** deduplicated: the same `ZFITRANSACTIONID` appeared up to roughly twenty times on heavily re-downloaded accounts, and `SUM(ZAMOUNT)` over the table produced a credit-card total in the millions. The amounts are signed and do net; the problem is the duplication, not the sign. Use `ZTRANSACTION` for anything financial, and when you must read the download table, deduplicate on `ZFITRANSACTIONID`.
+
+Rows with no matching `ZTRANSACTION` are mostly historical re-downloads, not a review queue: on one file three quarters of the table was unmatched. Scope to one account and a recent date window before reading anything into them.
+
+The table has no `ZUSERPAYEE` link, but it does carry the raw merchant strings: `ZSTATEMENTPAYEENAME` is populated on most rows, with `ZCCPAYEENAME` and `ZMLINFERREDPAYEE` on a minority. Note that some rows hold an empty string rather than NULL, so test with `NULLIF(TRIM(col), '')`. It carries no security identifier either: `ZUNIQUEID` is NULL in practice, and the security name reaches `ZTRANSACTION.ZFINOTE` only when a download is accepted.
+
+```sql
+SELECT a.ZNAME AS account_name,
+       COUNT(*) AS download_rows,
+       COUNT(DISTINCT f.ZFITRANSACTIONID) AS distinct_downloads
+FROM ZFITRANSACTION f
+JOIN ZACCOUNT a ON a.Z_PK = f.ZACCOUNT
+GROUP BY a.Z_PK, a.ZNAME
+ORDER BY download_rows - distinct_downloads DESC;
+```
+
+### Security identity: `ZTICKER` can be stale, `ZSECURITYID` is authoritative
+
+`ZSECURITY.ZTICKER` is free text that can hold an old symbol or CUSIP. The identifier Quicken actually matches on is `ZSECURITYID.ZUNIQUEID` with `ZUNIQUEIDTYPE` (`CUSIP`, `QCSSYMBOL`, `QCSGUID`, or `MANUAL`). A security once appeared to be filed under the wrong CUSIP purely because `ZTICKER` was stale; acting on the ticker would have meant editing dozens of positions to fix a defect that did not exist. Files also accumulate near-duplicate securities with almost identical names, so always check which `ZSECURITY` row a position actually points at before grouping by name or ticker.
+
+```sql
+SELECT s.Z_PK AS security_id, s.ZNAME AS security_name, s.ZTICKER AS ticker,
+       i.ZUNIQUEIDTYPE AS id_type, i.ZUNIQUEID AS unique_id
+FROM ZSECURITY s
+LEFT JOIN ZSECURITYID i ON i.ZSECURITY = s.Z_PK
+WHERE COALESCE(s.ZDELETIONCOUNT, 0) = 0
+ORDER BY s.ZNAME
+LIMIT 50;
+```
+
+### Lots are derived and volatile; cost basis lives on the transaction
+
+- The editable cost basis of an acquired lot is `ZTRANSACTION.ZCOSTBASIS` on the Add Shares (type 2) or Buy row. `ZLOT.ZLATESTCOSTBASIS` is derived from it.
+- **Editing a transaction made Quicken delete and recreate its `ZLOT` rows with new `Z_PK` values.** Never key anything on a lot's `Z_PK`; identify a lot by security, acquisition date and share count.
+- `ZLOT.ZINITIALUNITS` versus `ZLATESTUNITS` tells you whether shares have been sold from the lot.
+- `ZLOTMOD` links a lot to the transaction that changed it and carries `ZBEFORECOSTBASIS` / `ZAFTERCOSTBASIS`. Realized gain on a sale is the sale proceeds minus the basis relieved. Use a `LEFT JOIN`: on one file one sale in two thousand had no `ZLOTMOD` row and an inner join dropped it. For such a sale the basis is unknown, so the query below leaves `realized_gain` NULL rather than reporting the whole proceeds as gain.
+
+```sql
+SELECT t.Z_PK AS transaction_id,
+       t.ZAMOUNT AS proceeds,
+       SUM(m.ZBEFORECOSTBASIS - m.ZAFTERCOSTBASIS) AS basis_relieved,
+       t.ZAMOUNT - SUM(m.ZBEFORECOSTBASIS - m.ZAFTERCOSTBASIS) AS realized_gain
+FROM ZTRANSACTION t
+LEFT JOIN ZLOTMOD m ON m.ZTRANSACTION = t.Z_PK
+WHERE t.ZTYPE = 19
+GROUP BY t.Z_PK
+LIMIT 50;
+```
+
+Buys also produce `ZLOTMOD` rows, with a negative before-minus-after (basis added), so do not sum that difference across a mixed set and call it "basis consumed".
+
+### Placeholder transactions
+
+A downloaded investment account is reconciled to the institution's reported holdings, and the adjustment is a `ZTRANSACTION` whose `ZNOTE` is `Placeholder` (type 17 when it removes shares, type 2 when it adds them), with a description of the form `+N shares (to reach X)`. Quicken created and resized these automatically on the observed file; the user never enters one, and it disappeared once the real transactions accounted for the position. Accounts also accumulate dead zero-unit placeholders; only non-zero ones matter.
+
+```sql
+SELECT a.ZNAME AS account_name, t.Z_PK AS transaction_id, ROUND(t.ZUNITS, 4) AS units
+FROM ZTRANSACTION t
+JOIN ZACCOUNT a ON a.Z_PK = t.ZACCOUNT
+WHERE t.ZNOTE LIKE '%laceholder%'
+  AND ABS(COALESCE(t.ZUNITS, 0)) > 0.0001;
+```
+
+Exclude placeholders from any analysis of what the user did, and treat a non-zero one as a sign that the account's transaction history does not add up to the broker's share count. When rebuilding lots by hand, a negative placeholder is relieved FIFO from the oldest lots, so delete stale lots before adding corrected ones.
+
+### Stock splits: `ZSECURITYSPLIT` and `ZTYPE = 23`
+
+`ZSECURITYSPLIT` holds the corporate action (`ZSECURITY`, `ZSPLITDATE`, `ZNUMERATOR`, `ZDENOMINATOR`). New shares per old share is `1.0 * ZNUMERATOR / ZDENOMINATOR` (both columns can be stored as integers, and integer division turns a 1-for-5 into 0), but the two columns arrive in two shapes: downloaded rows are stored as `1 : 1/ratio` rounded to six decimals (a 3-for-1 is `1 / 0.333333`; the shape `1 / 5` also occurs, which reads as a 1-for-5 reverse split), while a split typed into the register is stored as `ratio : 1` (a 6-for-1 was `6 / 1`). Compare the quotient, never the columns.
+
+The register side of a split is a `ZTRANSACTION` of type 23 in the holding account on the split date. Historic files may instead carry a split as a new zero-basis lot dated on the split day, so a zero-basis lot on a split date is a mishandled split, not a missing transfer. Since the Quicken 9.3 beta a quote update can propose and apply Stock Split transactions wherever `ZSECURITYSPLIT` has a row and the register has no type-23 row for that date; on the observed file it compared the stored columns literally, so a `6 / 1` register split was reported as a "different ratio" from the downloaded `1 / 0.166667`.
+
+```sql
+SELECT s.ZNAME AS security_name,
+       date(sp.ZSPLITDATE + 978307200, 'unixepoch') AS split_date,
+       ROUND(1.0 * sp.ZNUMERATOR / sp.ZDENOMINATOR, 4) AS new_per_old
+FROM ZSECURITYSPLIT sp
+JOIN ZSECURITY s ON s.Z_PK = sp.ZSECURITY
+WHERE COALESCE(sp.ZDELETIONCOUNT, 0) = 0
+ORDER BY sp.ZSPLITDATE DESC
+LIMIT 50;
+```
+
+### Orphan scaffold rows
+
+Clicking New in a register commits a shell row immediately. If the entry is abandoned the row can persist with `ZACCOUNT` NULL, zero amount, zero units and no position. It is invisible in every register and harmless to balances, but it breaks tools that assume every transaction has an account: a split whose parent has no account is skipped by an inner join to `ZACCOUNT` while the split itself survives, which is one way an export with a foreign-key constraint fails. Quitting and relaunching Quicken cleared most of them on the observed file.
+
+```sql
+SELECT COUNT(*) AS orphan_shells
+FROM ZTRANSACTION
+WHERE ZACCOUNT IS NULL
+  AND COALESCE(ZAMOUNT, 0) = 0
+  AND COALESCE(ZUNITS, 0) = 0
+  AND ZPOSITION IS NULL;
+```
+
+### Budget tables
+
+- `ZBUDGETTARGET.ZEFFECTIVEDATENUM` was `YYYYMM` as an integer on the observed file, not a timestamp; confirm the mapping on yours as `references/budgets.md` asks.
+- Targets can exist with `ZLINEITEM` NULL (leftovers from deleted budgets). A raw `SUM` over the table includes them; a join to `ZBUDGETLINEITEM` silently drops them. Know which you are doing before reconciling a total.
+- A budget can hold a line item for a parent category **and** for its children. Summing every line double-counts; dropping every parent loses money carried on the parent itself. The rule that is correct on every budget: each line item contributes its own total minus the totals of line items whose category's `ZPARENTCATEGORY` is this line's category.
+- Group by `ZBUDGETLINEITEM.Z_PK`, not by category name; `ZTAG.ZNAME` is not unique.
+- Budget income targets are stored negative, the opposite of `ZTRANSACTION`. Expense targets are usually positive but not always, so never `ABS()` a target.
+- `ZBUDGET.ZNAME` is free text and its targets can span years the name does not mention. Filter on `ZEFFECTIVEDATENUM`, never on the name.
+
+### Two cash balances that disagree
+
+`SUM(ZTRANSACTION.ZAMOUNT)` for an account is what the register shows. `ZACCOUNT.ZONLINEBANKINGLEDGERBALANCEAMOUNT` is the last balance the institution sent. Neither is the account's value for reporting (see `references/balances.md`, which rightly refuses to derive an investment balance from transactions), but the gap between them is diagnostic: an investment account whose register sum was negative against a positive downloaded cash balance turned out to have a phantom position offsetting missing cash. Quote the gap as a data-quality signal, and say which figure is which.
+
+### Categories
+
+`ZTRANSACTION` has no category column. `ZMACHINEGENERATEDCATEGORYSOURCE` records how a category was assigned, not what it is. The category is `ZCASHFLOWTRANSACTIONENTRY.ZCATEGORYTAG` → `ZTAG.Z_PK`, one per split, and the `Parent:Child` display name comes from `ZTAG.ZPARENTCATEGORY`.
+
+---
+
 ## Important Notes
 
 ### Shared Physical Tables (Entity Type Inheritance)
@@ -3194,9 +3414,29 @@ Core Data uses **single-table inheritance** for several entity hierarchies. The 
 | `ZTRANSACTION` | Transaction, CashFlowTransaction, SmartCashFlowTransaction, InvestmentTransaction | Investment-specific columns (`ZUNITS`, `ZCOMMISSION`, `ZPLACEHOLDERCOSTBASISUNITS`, etc.) are NULL for cash flow rows. Per-unit price is not stored directly — derive it from `ZAMOUNT` ÷ `ZUNITS`, or look up `ZSECURITYQUOTE.ZCLOSINGPRICE` for the trade date. |
 | `ZTAG` | Tag, CategoryTag, UserTag, CashFlowTag | Filter on Z_ENT to get only categories vs. user tags |
 
-### Z79_PARENT Artifact
+### `Z79_PARENT` and other `Z<n>_<RELATION>` columns
 
-The `ZTAG` table contains a column `Z79_PARENT` alongside `ZPARENTCATEGORY`. This is a Core Data artifact from model migrations -- the `79` in `Z79_PARENT` references a historical `Z_ENT` value for the `CategoryTag` entity. In practice, use `ZPARENTCATEGORY` for the parent-child category relationship.
+`ZCASHFLOWTRANSACTIONENTRY` carries `Z79_PARENT` next to `ZPARENT`, and `ZATTACHMENT` carries `Z79_TRANSACTION` next to `ZTRANSACTION`. These are not duplicate foreign keys and not migration leftovers. When a to-one relationship points at an **abstract** entity (`Transaction`, whose `Z_ENT` is 79 in both the 8.5 and 9.3.1 captures), Core Data stores a second column holding the `Z_ENT` of the destination row's **concrete** subentity, so it knows which subclass to instantiate. On a live file every `ZCASHFLOWTRANSACTIONENTRY.Z79_PARENT` equalled the parent transaction's `Z_ENT` (`CashFlowTransaction`, `SmartCashFlowTransaction` or `InvestmentTransaction`); rows whose `ZPARENT` is NULL have it NULL too.
+
+```sql
+SELECT e.Z79_PARENT, t.Z_ENT, COUNT(*) AS rows_
+FROM ZCASHFLOWTRANSACTIONENTRY e
+JOIN ZTRANSACTION t ON t.Z_PK = e.ZPARENT
+GROUP BY e.Z79_PARENT, t.Z_ENT;
+```
+
+Two consequences: join on `ZPARENT` / `ZTRANSACTION`, never on the `Z79_*` column (that join returns almost nothing and looks like an empty result rather than an error); and read `Z79_PARENT` only when you need to know whether a split belongs to a banking or an investment transaction. The `79` is model-version dependent, so derive it from `Z_PRIMARYKEY` rather than hardcoding it.
+
+### Entity Numbers Shift Between Quicken Versions
+
+Adding or removing an entity renumbers every entity after it alphabetically, and the numbers are baked into join-table and companion-column names. Differences between the previous capture of this document (Quicken 8.5) and this one (9.3.1):
+
+- **Renumbered join tables**: `Z_15USERTAGS` is now `Z_16USERTAGS` (columns `Z_16CASHFLOWTRANSACTIONENTRIES`, `Z_77USERTAGS`), `Z_55USERTAGS` is now `Z_56USERTAGS`, and the entity-numbered columns of `Z_1BUDGETS` and `Z_1DOWNLOADSESSIONS` moved up by one. Discover these names from `Z_PRIMARYKEY` and `sqlite_master`; never hardcode them.
+- **Added**: the `AccountGroup` entity and `ZACCOUNTGROUP` table, with `ZACCOUNT.ZACCOUNTGROUP` and `ZSMARTREGISTER.ZACCOUNTGROUP` pointing at it; per-asset-type cost-basis settings for ETFs, crypto and commodities on `ZACCOUNT`; `ZSECURITY.ZCURRENCY`; recurring-invoice columns on `ZINVOICE`; `ZTRANSACTION.ZAUTOUPDATEEBILLDATE`.
+- **Removed, not moved**: the `TaxLineItem` entity and `ZTAXLINEITEM` table, and `ZSALESTAXRATE.ZTAXAGENCYNAME`. No table or column elsewhere took their place: tax-line mapping was already on `ZTAG` (`ZTAXREFUS`, `ZTAXREFCA`) and the agency was already reachable through `ZSALESTAXRATE.ZSALESTAXAGENCY`.
+- **Budget rollover moved**: `ZBUDGETLINEITEM.ZROLLOVER` and `ZBUDGETTARGET.ZROLLOVERRESETAMT` are gone; `ZBUDGETTARGET.ZROLLOVERMODE` and `ZBUDGETTARGET.ZROLLOVEROVERRIDE` replace them. The Quicken 9.3.1 binary names four modes for this column (`BudgetTargetRolloverMode_e`): `NO_ROLLOVER`, `ROLLOVER_ALL`, `ROLLOVER_POSITIVE_ONLY` and `ROLLOVER_NEGATIVE_ONLY`, matching the UI choices "Don't rollover", "Rollover balances at the end of every month", "Rollover only positive balances" and "Rollover only negative balances". Which integer is stored for each mode, and whether Quicken carried old rollover settings into the new columns, has not been verified against a file that has budgets.
+
+These changes did not all arrive in one release. Quicken ships every historical version of its Core Data model inside the app (`QFramework.framework/Resources/ModelBundle.momd`), and searching those files for the entity and attribute names dates each change by model version: the tax items are in versions 7 through 83 and absent from 84 on; `rollover` and `rolloverResetAmt` are last present in version 85 and `rolloverMode` first appears in 86; `rolloverOverride` and `AccountGroup` first appear in version 87. Quicken 9.3.1 uses version 88. Which Quicken release shipped each model version is not recorded here.
 
 ### Signed Amounts
 
@@ -3206,33 +3446,40 @@ The `ZTAG` table contains a column `Z79_PARENT` alongside `ZPARENTCATEGORY`. Thi
 
 ### Date Fields
 
-- `ZTRANSACTION.ZPOSTEDDATE` -- the date the transaction posted; **can be NULL** for pending/scheduled transactions
+- `ZTRANSACTION.ZPOSTEDDATE` -- the date the transaction posted; populated mainly for **downloaded** rows. It is **NULL on almost every hand-entered transaction**, not just pending or scheduled ones (on one real-world file, about half of all rows; on another, a sixth). The match is close but not exact: on the second file about a tenth of rows with no download link still had a posted date, and about one in a hundred downloaded rows lacked one. `WHERE ZPOSTEDDATE <= x` therefore silently drops everything typed into the register; always use `COALESCE(ZPOSTEDDATE, ZENTEREDDATE)`
 - `ZTRANSACTION.ZENTEREDDATE` -- when the user entered or the system downloaded the transaction; always populated
 - Both are Core Data timestamps (seconds since 2001-01-01)
 
 ### Account Type Values
 
-The `ZACCOUNT.ZTYPENAME` column stores account types as **uppercase strings**:
+The `ZACCOUNT.ZTYPENAME` column stores account types as **uppercase strings**. Investment and retirement accounts carry a specific subtype rather than a generic `INVESTMENT` or `RETIREMENT` value (neither was observed), so match them by prefix or list the subtypes you want.
 
-- `CHECKING`, `SAVINGS`, `CREDITCARD`, `CASH`
-- `INVESTMENT`, `RETIREMENT` (brokerage/IRA accounts)
-- `MORTGAGE`, `LOAN`, `LIABILITY`
-- `ASSET`, `PROPERTY`
+Observed in a live Quicken 9.3.1 file:
+
+- Banking and credit: `CHECKING`, `SAVINGS`, `CREDITCARD`
+- Brokerage: `BROKERAGENORMAL`, `BROKERAGEOTHER`, `BROKERAGEEDUCATIONSAVINGS`
+- Retirement: `RETIREMENTIRA`, `RETIREMENTROTHIRA`, `DEFERREDCOMPRETIREMENT401K`
+- Debt: `MORTGAGE`, `LOAN`, `HOMEEQUITY`, `LIABILITY`
+- Other: `ASSET`
+
+Present as constants in the Quicken 9.3.1 application binary but not observed in a data file, so unconfirmed as stored values: `CASH`, `REALESTATE`, `BROKERAGETRUST`, `BROKERAGEUGMA`, `RETIREMENTSEP`, `RETIREMENTKEOGH`, `DEFERREDCOMPRETIREMENT403B`, `DEFERREDCOMPRETIREMENTROTH401K`, and Canadian brokerage types (`BROKERAGECANADARRSP`, `BROKERAGECANADATFSA`, `BROKERAGECANADARESP`, `BROKERAGECANADARRIF`, `BROKERAGECANADARDSP`, `BROKERAGECANADARPP`, `BROKERAGECANADAPRPP`).
+
+To see what a given file uses: `SELECT ZTYPENAME, COUNT(*) FROM ZACCOUNT GROUP BY ZTYPENAME`.
 
 ### ZTAG Multi-Entity Usage
 
 The `ZTAG` table serves triple duty:
 
 1. **CategoryTag** -- income/expense categories (Groceries, Rent, Salary). Has parent-child hierarchy via `ZPARENTCATEGORY`.
-2. **UserTag** -- user-created freeform tags. Linked to transactions via the `Z_15USERTAGS` join table.
+2. **UserTag** -- user-created freeform tags. Linked to transactions via the `Z_16USERTAGS` join table.
 3. **CashFlowTag** -- system-internal tags for cash flow classification.
 
 Always filter on `Z_ENT` (looked up from `Z_PRIMARYKEY`) when querying `ZTAG` to avoid mixing entity types.
 
 ### Quicken Database Access
 
-- The database file is located at `~/Documents/<name>.quicken/data`
-- Quicken **encrypts** the file when the application is not running; the `data` file becomes a ~24KB metadata stub
+- The database file is `<name>.quicken/data`. Default locations: `~/Library/Application Support/Quicken/Documents/` (retail/subscription; `Quicken Beta` for the beta channel), the Mac App Store sandbox container, or wherever File → Move To put it (for example `~/Documents`)
+- Depending on the install, Quicken **encrypts** the file when the application is not running; the `data` file becomes a ~24KB metadata stub. Some installs leave it readable (see Core Data Conventions above)
 - The file's inode changes when Quicken opens/closes the database
 - Always open the database in **read-only mode** (`?mode=ro`) to avoid interfering with Quicken's Core Data stack
 
